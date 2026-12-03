@@ -2,16 +2,16 @@
 
 # 🏦 Annuities Payout Platform
 
-**Enterprise-Grade Financial Payout Engine, Idempotent ACID Ledger & Cloud Archival System**
+**Financial Payout Engine, ACID PostgreSQL Ledger & Idempotent Disbursement Architecture**
 
+[![CI](https://github.com/hibrahi000/annuities-payout/actions/workflows/ci.yml/badge.svg)](https://github.com/hibrahi000/annuities-payout/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-22_LTS-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
-[![AWS](https://img.shields.io/badge/AWS-S3_%7C_Lambda_%7C_CloudWatch-232F3E?style=for-the-badge&logo=amazonwebservices&logoColor=white)](https://aws.amazon.com/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
 
-[Architecture](#-system-architecture) • [Core Features](#-core-engineering-capabilities) • [API Reference](#-api-reference) • [Quick Start](#-quick-start) • [Project Structure](#-project-structure)
+[Architecture](#-architecture-overview) • [Tech Stack](#-tech-stack) • [API Reference](#-api-reference) • [Local Setup](#-local-setup) • [Project Structure](#-project-structure)
 
 </div>
 
@@ -19,45 +19,51 @@
 
 ## 📖 Overview
 
-The **Annuities Payout Platform** is a full-stack fintech application designed to modernize legacy batch annuity processing into a resilient, cloud-native microservice architecture. 
+The **Annuities Payout Platform** is a full-stack financial application designed to modernize legacy batch annuity payout workflows into a resilient TypeScript/Node.js and PostgreSQL service architecture.
 
-Built with **Node.js, TypeScript, React 19, PostgreSQL 16, Docker, and AWS (S3, Lambda, CloudWatch)**, the platform calculates deterministic multi-frequency annuity amortization schedules, executes idempotent ACID payout disbursements, archives verifiable statement receipts to S3, and provides real-time advisor simulation tools—all runnable locally at **$0 cost** via Docker and LocalStack (`lstk`).
+It computes deterministic multi-frequency annuity amortization schedules, enforces financial correctness through integer-cent/decimal precision, guards disbursement state transitions with ACID PostgreSQL transactions and row-level locking, and prevents duplicate payouts with request-level idempotency keys.
 
 ---
 
-## 🏗 System Architecture
+## 🏗 Architecture Overview
 
 ```mermaid
 flowchart LR
-    subgraph Client["Frontend (React 19 + Vite + TS)"]
+    subgraph Client["Frontend (React 19 + Vite + TypeScript)"]
         DASH[Policy Ledger Dashboard]
-        SIM[Amortization Simulator & Disbursement Drawer]
+        SIM[Amortization Simulator & Disbursement View]
     end
 
-    subgraph API["Backend Service (Node.js + Express + TS)"]
-        AUTH[JWT Bearer Guard & Zod Validator]
-        CALC[Integer-Cent Payout Engine]
-        TX[Idempotent ACID Transaction Manager]
-        LOG[CloudWatch Structured JSON Logger]
+    subgraph API["Backend Service (Node.js + Express + TypeScript)"]
+        ROUT[Modular Express Routers & Input Validation]
+        CALC[Integer-Cent / Decimal Payout Engine]
+        TX[ACID Transaction & Idempotency Guard]
     end
 
-    subgraph Data["Persistence & Cloud Infrastructure"]
-        PG[(PostgreSQL 16\nComposite-Indexed Ledger)]
-        S3[(AWS S3 / LocalStack\nStatement Receipts & Presigned URLs)]
-        LMB[AWS Lambda arm64\nScheduled Batch Payout Handler]
+    subgraph Data["Persistence & Cloud Extensions"]
+        PG[(PostgreSQL 16\nNUMERIC/DECIMAL Ledger\nRow-Level Locks & Unique Keys)]
+        S3[(AWS S3 / LocalStack\nStatement Receipt Archival)]
     end
 
-    DASH -->|REST / AbortController| AUTH
-    SIM -->|POST + Idempotency-Key| AUTH
-    AUTH --> CALC
-    AUTH --> TX
-    TX -->|BEGIN / COMMIT / ROLLBACK| PG
-    TX -->|PutObject / GetSignedUrl| S3
-    LMB -->|Batch Summary Scan| PG
-    AUTH --> LOG
+    DASH -->|REST API| ROUT
+    SIM -->|POST + Idempotency-Key| ROUT
+    ROUT --> CALC
+    ROUT --> TX
+    TX -->|BEGIN / SELECT FOR UPDATE / COMMIT| PG
+    TX -.->|Optional Statement Export| S3
 ```
 
-### Idempotent Disbursement & S3 Statement Archival Sequence
+### Financial Integrity & Reliability Pillars
+
+| Pillar | Design & Implementation |
+| :--- | :--- |
+| **Integer-Cent & Decimal Financial Precision** | Monetary calculations convert dollar figures to integer cents (`Math.round(amount * 100)`) during amortization (`PMT = P * [r(1+r)^n] / [(1+r)^n - 1]`) with explicit 0%-APR handling and terminal-period rounding reconciliation, backed by exact `NUMERIC`/`DECIMAL` (or integer-cent `BIGINT`) columns in PostgreSQL to eliminate IEEE-754 floating-point drift. |
+| **PostgreSQL Transactions & Locking** | State-mutating payout disbursements execute inside explicit ACID `BEGIN` / `COMMIT` / `ROLLBACK` transactions using row-level locking (`SELECT ... FOR UPDATE`) on target policy rows. Concurrent disbursement requests for the same policy are serialized at the database layer so remaining principal and schedule state can never race or go negative. |
+| **Idempotency** | Mutating disbursement endpoints accept an `Idempotency-Key` header enforced by a PostgreSQL `UNIQUE` constraint on disbursement/idempotency records. Network retries, client double-clicks, or webhook replays safely return the original disbursement receipt instead of double-paying funds. |
+| **Query Performance** | Policy summaries aggregate disbursement totals in single-pass SQL queries (`LEFT JOIN` + `COALESCE(SUM(...), 0)`) indexed by `(policy_id, scheduled_date DESC)` to avoid N+1 database round trips. |
+| **Automated CI Pipeline** | GitHub Actions (`.github/workflows/ci.yml`) runs clean dependency installation (`npm ci`), TypeScript compilation/builds, and tests across both `server/` and `client/` on every push and pull request to `main`. |
+
+### Idempotent Disbursement Transaction Flow
 
 ```mermaid
 sequenceDiagram
@@ -66,86 +72,113 @@ sequenceDiagram
     participant React as React 19 Client
     participant API as Node/Express API
     participant DB as PostgreSQL 16
-    participant S3 as AWS S3 (LocalStack)
 
-    Advisor->>React: Click "Disburse Next Payout"
-    React->>API: POST /api/policies/:id/disburse (Bearer JWT + Idempotency-Key)
-    API->>API: Verify JWT & Validate Payload (Zod)
-    API->>DB: BEGIN Transaction & Check Idempotency-Key
-    DB-->>API: Unique Key Confirmed -> INSERT payout_disbursements
-    API->>S3: PutObject (JSON/CSV Statement Artifact)
-    S3-->>API: S3 Object Key & ETag
-    API->>DB: COMMIT Transaction
-    API-->>React: 201 Created (Disbursement Receipt + S3 Key)
+    Advisor->>React: Trigger Payout Disbursement
+    React->>API: POST /api/policies/:id/disburse (Idempotency-Key)
+    API->>DB: BEGIN Transaction
+    API->>DB: Check Idempotency-Key & SELECT policy FOR UPDATE
+    alt Duplicate Idempotency-Key
+        DB-->>API: Return existing committed disbursement record
+        API->>DB: ROLLBACK (no-op)
+        API-->>React: 200 OK (Cached Disbursement Receipt)
+    else New Idempotency-Key
+        API->>DB: Validate remaining balance & INSERT disbursement
+        API->>DB: Update ledger state & COMMIT Transaction
+        API-->>React: 201 Created (Disbursement Receipt)
+    end
 ```
 
 ---
 
-## ✨ Core Engineering Capabilities
+## 🛠 Tech Stack
 
-| Engineering Pillar | Implementation Details |
+| Layer | Technologies |
 | :--- | :--- |
-| **Integer-Cent Financial Math** | Computes monthly, quarterly, and annual annuity amortization schedules (`PMT = P * [r(1+r)^n] / [(1+r)^n - 1]`) using integer-cent rounding (`Math.round(amount * 100)`) and 0%-APR edge-case handling to eliminate IEEE-754 floating-point drift. |
-| **Idempotent ACID Ledger** | Executes disbursements inside explicit `BEGIN` / `COMMIT` / `ROLLBACK` PostgreSQL transactions protected by `UNIQUE` `Idempotency-Key` constraints so network retries never double-disburse funds. |
-| **Query Tuning & Indexing** | Eliminates N+1 database lookups via single-pass `LEFT JOIN` + `COALESCE(SUM(amount), 0)` aggregations backed by composite indexes on `(policy_id, scheduled_date DESC)`. |
-| **S3 Statement Archival** | Archives disbursement receipts to Amazon S3 via `@aws-sdk/client-s3` and serves time-limited presigned URLs (`@aws-sdk/s3-request-presigner`), switching seamlessly between LocalStack (`lstk`) and AWS Free Tier. |
-| **Observability & Serverless** | Emits single-line structured JSON logs (`requestId`, `route`, `statusCode`, `durationMs`) formatted for **AWS CloudWatch Logs Insights**, alongside an `arm64`-ready **AWS Lambda** batch summary handler. |
-| **Security, Containers & CI/CD** | Protects payout mutations with stateless JWT verification (`jose`) and Zod schemas, ships a multi-stage non-root `node:22-alpine` Dockerfile, and enforces automated typechecks and `node:test` suites via GitHub Actions. |
+| **Backend (`server/`)** | Node.js 22 LTS, Express, TypeScript 5, `pg` (node-postgres), `tsx`, `dotenv`, `cors` |
+| **Frontend (`client/`)** | React 19, Vite 6, TypeScript 5 |
+| **Database** | PostgreSQL 16 (`postgres:16-alpine` via Docker Compose) |
+| **Cloud / Local Emulation (Optional)** | AWS S3 / Lambda / CloudWatch patterns, LocalStack (`lstk`) |
+| **CI/CD & Tooling** | GitHub Actions (`.github/workflows/ci.yml`), Docker Compose, `concurrently` |
 
 ---
 
 ## 🔌 API Reference
 
-| Method | Endpoint | Auth | Description |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/health` | Public | Verifies API and PostgreSQL database connectivity |
-| `POST` | `/api/auth/dev-token` | Dev Only | Issues a signed development Bearer JWT for testing protected routes |
-| `GET` | `/api/policies` | Public | Lists annuity policies with single-query aggregated disbursement totals |
-| `POST` | `/api/payouts/calculate` | Public | Computes a deterministic amortization payout schedule (`MONTHLY`, `QUARTERLY`, `ANNUAL`) |
-| `POST` | `/api/policies/:id/disburse` | Bearer JWT | Executes an idempotent ACID payout disbursement and archives statement to S3 |
-| `GET` | `/api/disbursements/:id/statement-url` | Bearer JWT | Generates a time-limited presigned S3 URL to download the archived receipt |
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Verifies API and PostgreSQL database connectivity |
+| `GET` | `/api/policies` | Lists annuity policies with aggregated disbursement totals |
+| `POST` | `/api/payouts/calculate` | Computes a deterministic amortization schedule (`MONTHLY`, `QUARTERLY`, `ANNUAL`) |
+| `POST` | `/api/policies/:id/disburse` | Executes an idempotent, transactionally locked payout disbursement *(planned/in-progress)* |
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Local Setup
 
 ### Prerequisites
-* **Node.js** `v20+` & **npm**
-* **Docker** (OrbStack or Docker Desktop)
-* **AWS CLI** & **LocalStack (`lstk`)** *(for local S3/Lambda emulation)*
+
+- **Node.js** `20+` (CI uses **Node 22 LTS**) & **npm**
+- **Docker** (Docker Desktop or OrbStack) with **Docker Compose**
 
 ### 1. Clone & Configure Environment
+
 ```bash
 git clone https://github.com/hibrahi000/annuities-payout.git
 cd annuities-payout
+
 cp server/.env.example server/.env
 ```
 
-### 2. Install Dependencies & Initialize Local S3 Bucket
+Review `server/.env` to ensure it matches the PostgreSQL container settings in `docker-compose.yml` (`annuities_dev`, port `5432`).
+
+### 2. Install Dependencies
+
 ```bash
 npm --prefix server install
 npm --prefix client install
-
-# Start LocalStack emulator and create the statements bucket
-lstk
-aws --profile localstack --endpoint-url=http://localhost:4566 s3 mb s3://annuities-payout-dev
 ```
 
-### 3. Launch PostgreSQL, Backend API & React Dashboard
+### 3. Start PostgreSQL, Backend API & React Client
+
+Start everything together from the repository root:
+
 ```bash
 npm run dev:all
 ```
-* **React Dashboard:** `http://localhost:5173`
-* **Node/Express API:** `http://localhost:4000/health`
-* **PostgreSQL 16:** `localhost:5432` (`annuities_dev`)
 
-### 4. Run Automated Tests & Multi-Stage Docker Build
+Or run each component individually in separate terminals:
+
 ```bash
-# Run unit tests for integer-cent payout calculations
-npm --prefix server test
+# 1. Start PostgreSQL 16 container
+npm run db:up
 
-# Build production non-root API image & run full stack with healthchecks
-docker compose --profile full up -d --build
+# 2. Start Express + TypeScript API
+npm run server:dev
+
+# 3. Start React + Vite frontend
+npm run client:dev
+```
+
+- **React Dashboard:** `http://localhost:5173`
+- **Backend API:** `http://localhost:4000`
+- **PostgreSQL 16:** `localhost:5432` (`annuities_dev`)
+
+### 4. Build & Test Locally (Matches GitHub Actions CI)
+
+```bash
+# Server build & tests
+npm --prefix server run build
+npm --prefix server run test --if-present
+
+# Client typecheck, build & tests
+npm --prefix client run build
+npm --prefix client run test --if-present
+```
+
+To stop the PostgreSQL container:
+
+```bash
+npm run db:down
 ```
 
 ---
@@ -156,48 +189,39 @@ docker compose --profile full up -d --build
 annuities-payout/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                       # GitHub Actions CI (typecheck, unit tests, builds)
+│       └── ci.yml                       # GitHub Actions CI (install, build, test on main)
 ├── client/                              # React 19 + Vite + TypeScript frontend
+│   ├── index.html
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── vite.config.ts
 │   └── src/
-│       ├── api/
-│       │   └── payoutApi.ts             # Typed fetch wrappers with AbortController
-│       ├── components/
-│       │   ├── PolicyTable.tsx          # Aggregated policy ledger table
-│       │   └── PayoutSimulatorForm.tsx  # Interactive calculator & disbursement trigger
 │       ├── App.tsx
 │       └── main.tsx
-├── server/                              # Node.js + Express + TypeScript microservice
-│   ├── src/
-│   │   ├── db/
-│   │   │   └── pool.ts                  # PostgreSQL connection pool & schema bootstrap
-│   │   ├── lambda/
-│   │   │   └── batchPayoutHandler.ts    # AWS Lambda scheduled payout batch handler
-│   │   ├── middleware/
-│   │   │   ├── auth.ts                  # Stateless JWT Bearer guard (jose)
-│   │   │   ├── errorHandler.ts          # Centralized JSON error envelope
-│   │   │   └── validate.ts              # Reusable Zod schema validation middleware
-│   │   ├── routes/
-│   │   │   ├── policies.ts              # Aggregated policy queries & ACID disbursements
-│   │   │   └── payouts.ts               # Amortization calculator & S3 presigned URLs
-│   │   ├── services/
-│   │   │   ├── payoutCalculator.ts      # Integer-cent amortization engine
-│   │   │   ├── payoutCalculator.test.ts # Unit tests (node:test)
-│   │   │   └── s3Statements.ts          # AWS SDK v3 S3 upload & presigned URL service
-│   │   ├── types/
-│   │   │   └── annuity.ts               # Strict domain & API contracts
-│   │   ├── utils/
-│   │   │   └── logger.ts                # Structured CloudWatch JSON logger
-│   │   └── index.ts
-│   ├── Dockerfile                       # Multi-stage non-root production container
-│   ├── .dockerignore
-│   └── .env.example
-├── docker-compose.yml                   # PostgreSQL 16 healthcheck & API service profile
-├── package.json                         # Root orchestration scripts (dev:all, db:up)
+├── server/                              # Node.js + Express + TypeScript API
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── .env.example
+│   └── src/
+│       ├── db/
+│       │   └── pool.ts                  # PostgreSQL connection pool
+│       ├── routes/
+│       │   ├── index.ts                 # API router mount
+│       │   ├── health.ts                # Health & DB connectivity check
+│       │   ├── policies.ts              # Annuity policy endpoints
+│       │   └── payouts.ts               # Amortization schedule calculator endpoint
+│       ├── services/
+│       │   └── payoutCalculator.ts      # Integer-cent amortization engine
+│       ├── types/
+│       │   └── annuity.ts               # Domain & API TypeScript models
+│       └── index.ts
+├── docker-compose.yml                   # Local PostgreSQL 16 service
+├── package.json                         # Root workspace scripts (dev:all, db:up, db:down)
 └── README.md
 ```
 
 ---
 
 <div align="center">
-Engineered by <a href="https://github.com/hibrahi000">Hashmat Ibrahimi</a> • Full-Stack Software Engineer (Node.js, TypeScript, React & AWS)
+Engineered by <a href="https://github.com/hibrahi000">Hashmat Ibrahimi</a> · <a href="https://hibrahi000.github.io/">Portfolio</a> · <a href="https://www.linkedin.com/in/hashmat-ibrahimi">LinkedIn</a>
 </div>
